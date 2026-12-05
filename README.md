@@ -338,8 +338,7 @@ build-time probes of the target kernel's headers (`module/Makefile`), because
 under the same version code. It builds clean on 7.1.13, 7.2.4 and 7.3.0-rc2
 (the `.gate` proves all three). Upstream 7.2 also absorbed two of the three local
 patches (the `tas25xx_*_misc` stubs and the `0x` firmware-name prefix, which
-upstream implemented better, with a fallback), so **the entire local delta is
-now the single `Channel Playback` control** — 31 lines over stock.
+upstream implemented better, with a fallback), so the local driver changes now cover channel selection and volume restoration.
 
 ---
 
@@ -391,7 +390,7 @@ Everything is logged to `/var/log/px13-soundwire-resume.log`.
 
 | File (repo) | Installed to | Purpose |
 |---|---|---|
-| `module/` | `/usr/src/snd-soc-tas2783-sdw-px13-1.2` (DKMS) | Stock 7.3 tas2783 driver (with its s2idle resume fixes) + `Channel Playback` control; the two calls that differ on 7.1/7.2 are probed from the target kernel's headers at build time |
+| `module/` | `/usr/src/snd-soc-tas2783-sdw-px13-1.3.1` (DKMS) | Stock 7.3 tas2783 driver (with its s2idle resume fixes) + `Channel Playback` control; the two calls that differ on 7.1/7.2 are probed from the target kernel's headers at build time |
 | `configs/ucm-card-override.conf.in` | `/usr/share/alsa/ucm2/conf.d/<CardDriver>/<CardLongName>.conf` — **both probed**, template placeholders substituted at install time | Forces the speaker codec; **unowned by any package** → survives `alsa-ucm-conf` updates |
 | `lib/px13-detect.sh` | `/usr/local/lib/px13-audio-detect.sh` | Runtime probes: card, driver, long name, amp count, ACP PCI, PipeWire names |
 | `90-px13-rt721-no-autosuspend.rules` | `/etc/udev/rules.d/` (only if an rt721 is on the bus) | Keeps the jack codec out of runtime suspend — on 7.3-rc2 it never resumes, and PipeWire drops the whole HiFi profile with it |
@@ -407,9 +406,8 @@ Everything is logged to `/var/log/px13-soundwire-resume.log`.
 The DKMS module is the stock **7.3** `tas2783-sdw.c` — which carries Andrey
 Golovko's three s2idle resume fixes (drop the stale regcache on re-attach,
 power the Function up before preparing the port, `writeable_reg` so a cache
-sync does not try to write read-only SDCA controls) — with one functional
-addition, nealstar's channel-selection control rebased onto it, plus two
-build-time-probed shims for the calls that differ on 7.1/7.2:
+sync does not try to write read-only SDCA controls) — with volume restoration, two compatibility shims for 7.1/7.2 and
+nealstar's channel-selection control:
 
 ```
 tas2783-N Channel Playback : enum { Off, Left, Right }
@@ -419,6 +417,10 @@ It writes the SDCA control `PPU21 / UDMPU CLUSTERINDEX` (values `0 / 1 / 4`),
 which tells each amp's DSP which channel of the stereo stream to render.
 Without it both amps stay at the boot value `0x01` written by
 `tas2783_init_seq`.
+
+After an amp reset or resume, the driver restores each amp's last speaker
+volume and amp gain if userspace has set them. This addresses loud first
+playback after wake that settles back to the selected level on a volume-key press.
 
 ---
 
