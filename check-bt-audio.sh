@@ -9,7 +9,9 @@
 # PipeWire/Bluetooth. Diagnoses what IS, nothing else.
 #
 # Verified against: PipeWire 1.6.12 + BlueZ 5.88, Sony WF-1000XM6 (LDAC) and
-# Sennheiser MOMENTUM 3 (aptX) on 2026-12-12.
+# Sennheiser MOMENTUM 3 (aptX) on 2026-12-12 — the codec decoder against real
+# transport captures; the full live run of this script on an active stream is
+# still pending (device was out of range when it was written).
 set -u
 RC=0
 
@@ -40,10 +42,13 @@ codec_name() { # $1=codec-type byte, $2=vendor u32, $3=codec_id u16
   esac
 }
 
-# LDAC frequency bits (a2dp-codec-caps.h): 0x20=44.1k 0x10=48k 0x08=88.2k 0x04=96k
+# LDAC frequency bits (a2dp-codec-caps.h:190-195). Over classic A2DP only
+# 44.1-96 appear; 176.4/192 exist in the header for LE Audio and are decoded
+# here so an unexpected byte never looks like a known-good rate.
 ldac_freq() {
   case "$1" in
     32) echo "44.1kHz" ;; 16) echo "48kHz" ;; 8) echo "88.2kHz" ;; 4) echo "96kHz" ;;
+    2)  echo "176.4kHz" ;; 1) echo "192kHz" ;;
     *)  echo "?($1)" ;;
   esac
 }
@@ -86,8 +91,13 @@ for CARD in $CARDS; do
 
   # HFP (headset profile) steals the link from A2DP: music drops to phone-quality.
   case "$PROF" in
-    headset-*) bad "profile is HFP ($PROF) — music is impossible on this profile.
-           Fix: pactl set-card-profile $CARD a2dp-sink (or the codec-suffixed profile)" ;;
+    headset-*)
+      # pactl needs the EXACT profile name — list the card's a2dp profiles and
+      # suggest the highest-priority one instead of a name that may not exist.
+      BEST=$(pactl list cards 2>/dev/null | sed -n "/$CARD/,/^$/p" \
+             | grep -oE 'a2dp-sink[a-z-]*' | head -1)
+      bad "profile is HFP ($PROF) — music is impossible on this profile.
+           Fix: pactl set-card-profile $CARD ${BEST:-<an a2dp-sink profile listed by: pactl list cards>}" ;;
     off)       bad "profile is off — sink exists but plays nothing" ;;
     a2dp-*)    ok "active profile: $PROF" ;;
     *)         warn "unknown profile: $PROF" ;;
@@ -99,7 +109,9 @@ for CARD in $CARDS; do
   # Codec + Configuration. NOTE: busctl prints byte arrays in DECIMAL, and the
   # first byte of Configuration is the struct length (strip it before decoding).
   SEPFOUND=0; ACTIVE=0
-  for SEP in $(timeout 10 busctl tree org.bluez 2>/dev/null | grep -oE "/org/bluez/[^/[:space:]]+/dev_${NAME}/sep[0-9]+"); do
+  # sort -u: each sepN matches twice from the tree output (its own line and the
+  # line of its /fdM child) — without it every SEP is probed twice.
+  for SEP in $(timeout 10 busctl tree org.bluez 2>/dev/null | grep -oE "/org/bluez/[^/[:space:]]+/dev_${NAME}/sep[0-9]+" | sort -u); do
     FD=$(timeout 10 busctl tree org.bluez 2>/dev/null | grep -oE "${SEP}/fd[0-9]+" | head -1)
     [ -n "$FD" ] || continue
     SEPFOUND=1
@@ -120,9 +132,11 @@ for CARD in $CARDS; do
       CODECID=$(echo "$CFGHEX" | awk '{print strtonum("0x"$5)+strtonum("0x"$6)*256}')
       FREQB=$(echo "$CFGHEX" | awk '{print $7}')
       CHANB=$(echo "$CFGHEX" | awk '{print $8}')
-      # hex string -> decimal for the bitfield tables (0x10=16=48kHz etc.)
-      FREQ=$(ldac_freq "$((16#${FREQB:-0}))" 2>/dev/null || echo "?($FREQB)")
-      CHAN=$(ldac_chan "$((16#${CHANB:-0}))" 2>/dev/null || echo "?($CHANB)")
+      # hex string -> decimal for the bitfield tables (0x10=16=48kHz etc.).
+      # validate first: $((16#zz)) aborts the substitution, so the || fallback
+      # below a failing arithmetic expansion would never run.
+      if [[ "$FREQB" =~ ^[0-9a-f]{1,2}$ ]]; then FREQ=$(ldac_freq "$((16#$FREQB))"); else FREQ="?($FREQB)"; fi
+      if [[ "$CHANB" =~ ^[0-9a-f]{1,2}$ ]]; then CHAN=$(ldac_chan "$((16#$CHANB))"); else CHAN="?($CHANB)"; fi
     fi
     CN=$(codec_name "$CT" "$VENDOR" "$CODECID")
     if [ "$CN" = LDAC ]; then
