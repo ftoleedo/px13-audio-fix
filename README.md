@@ -490,6 +490,42 @@ If the sides are physically swapped, exchange the two `cset` values in
 
 ---
 
+## Bluetooth audio (bonus — not part of the SoundWire fix)
+
+The internal speakers are what this repo fixes, but the same machine's
+Bluetooth stack (PipeWire 1.6.x + BlueZ 5.8x) has failure modes that degrade
+audio **silently** — no error in any log, music just plays worse than it
+could. `check-bt-audio.sh` checks them read-only (it never reconnects a
+device, switches a profile or restarts anything), and works on any Linux with
+PipeWire + BlueZ, PX13 or not:
+
+```bash
+bash check-bt-audio.sh        # exits 1 on a real failure
+bash test-bt-codec-decode.sh  # unit test for the codec decoder (no device needed)
+```
+
+What it checks, and why each one exists:
+
+- **The negotiated codec is not what you think.** The script decodes the
+  BlueZ `MediaTransport1` `Configuration` bytes over D-Bus and prints the
+  codec and sample rate actually in use (LDAC / aptX / aptX HD / aptX LL /
+  AAC / SBC). Two gotchas it was written for:
+  - Sony LDAC headphones advertise LDAC only when the Sound Connect app has
+    "Bluetooth Connection Quality" on **Priority on Sound Quality** — the
+    factory default (High Reliability) does not advertise LDAC at all, and
+    the new codec stream (AVDTP SEP) appears only **after a Bluetooth
+    reconnect**, not when the app setting changes.
+  - If the active profile is `headset-*` (HFP), music is impossible whatever
+    the codec is; the script prints the exact `pactl set-card-profile`
+    command using a profile name your card actually has.
+- **SBC-XQ observed unstable on this machine** (PipeWire 1.6.12, BlueZ 5.88,
+  Realtek controller, Sennheiser MOMENTUM 3, 2026-12): the sink errored
+  roughly every 30 s at bitpool 53. One observation, not a general claim —
+  but if you hear periodic crackle on SBC-XQ, the script flags it, and
+  switching to a lower-bitrate codec profile is the workaround.
+
+---
+
 ## Upstream status
 
 The proper fix belongs in the kernel: either the `Channel Playback` control
