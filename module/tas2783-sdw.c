@@ -121,6 +121,11 @@ struct tas2783_prv {
 	 */
 	unsigned int user_ch;
 	bool user_ch_set;
+	/* Last user-selected register values, retained across amp resets. */
+	unsigned int user_dvc;
+	bool user_dvc_set;
+	unsigned int user_amp;
+	bool user_amp_set;
 	enum sdw_slave_status status;
 	/* calibration */
 	struct mutex calib_lock;
@@ -626,7 +631,19 @@ static s32 tas2783_digital_getvol(struct snd_kcontrol *kcontrol,
 static s32 tas2783_digital_putvol(struct snd_kcontrol *kcontrol,
 				  struct snd_ctl_elem_value *ucontrol)
 {
-	return snd_soc_put_volsw(kcontrol, ucontrol);
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct tas2783_prv *tas_dev = snd_soc_component_get_drvdata(component);
+	s32 ret = snd_soc_put_volsw(kcontrol, ucontrol);
+
+	/*
+	 * put_volsw returns 1 for a change and 0 for an unchanged value.
+	 * Cache the raw register value since the digital control is inverted.
+	 */
+	if (ret >= 0 && !regmap_read(tas_dev->regmap, TAS2783_DVC_LVL,
+				 &tas_dev->user_dvc))
+		tas_dev->user_dvc_set = true;
+
+	return ret;
 }
 
 static s32 tas2783_amp_getvol(struct snd_kcontrol *kcontrol,
@@ -638,7 +655,16 @@ static s32 tas2783_amp_getvol(struct snd_kcontrol *kcontrol,
 static s32 tas2783_amp_putvol(struct snd_kcontrol *kcontrol,
 			      struct snd_ctl_elem_value *ucontrol)
 {
-	return snd_soc_put_volsw(kcontrol, ucontrol);
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct tas2783_prv *tas_dev = snd_soc_component_get_drvdata(component);
+	s32 ret = snd_soc_put_volsw(kcontrol, ucontrol);
+
+	/* Same as tas2783_digital_putvol(): keep the raw value for resume. */
+	if (ret >= 0 && !regmap_read(tas_dev->regmap, TAS2783_AMP_LEVEL,
+				 &tas_dev->user_amp))
+		tas_dev->user_amp_set = true;
+
+	return ret;
 }
 
 /*
@@ -680,10 +706,25 @@ static int tas2783_ch_put(struct snd_kcontrol *kcontrol,
 	return snd_soc_put_enum_double(kcontrol, ucontrol);
 }
 
-/* Re-apply what userspace asked for, after init has reset it. */
+/* Re-apply what userspace asked for, after init or resume reset it. */
 static void tas2783_restore_user_state(struct tas2783_prv *tas_dev)
 {
 	int ret;
+
+	if (tas_dev->user_dvc_set) {
+		ret = regmap_write(tas_dev->regmap, TAS2783_DVC_LVL,
+				   tas_dev->user_dvc);
+		if (ret)
+			dev_warn(tas_dev->dev, "dvc restore failed: %d\n", ret);
+	}
+
+	if (tas_dev->user_amp_set) {
+		ret = regmap_write(tas_dev->regmap, TAS2783_AMP_LEVEL,
+				   tas_dev->user_amp);
+		if (ret)
+			dev_warn(tas_dev->dev, "amp level restore failed: %d\n",
+				 ret);
+	}
 
 	if (!tas_dev->user_ch_set)
 		return;
@@ -1246,6 +1287,9 @@ static s32 tas2783_sdca_dev_resume(struct device *dev)
 		regcache_mark_dirty(tas_dev->regmap);
 		return ret;
 	}
+
+	/* An amp that lost power can have full gain despite a clean regcache. */
+	tas2783_restore_user_state(tas_dev);
 
 	return 0;
 }
